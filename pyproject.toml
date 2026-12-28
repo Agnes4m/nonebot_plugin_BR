@@ -1,13 +1,12 @@
 [project]
 name = "nonebot_plugin_BR"
-version = "0.0.9"
+version = "0.1.1"
 description = "基于nonebot2框架的插件，实现交互游戏恶魔轮盘赌"
 authors = [{ name = "Agnes_Digital", email = "Z735803792@163.com" }]
-homepage = "https://github.com/Agnes4m/nonebot_plugin_BR"
-repository = "https://github.com/Agnes4m/nonebot_plugin_BR"
 requires-python = ">=3.9,<4.0"
 keywords = ["game", "nonebot2", "plugin"]
 dependencies = [
+    "pillow>=10.0.0",
     "nonebot2>=2.2.0",
     "nonebot-plugin-uninfo>=0.4.1",
     # "nonebot_plugin_alconna>=0.52.2",
@@ -24,18 +23,13 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Operating System :: OS Independent",
 ]
-include = [
-    "LICENSE", "README.md"
-]
 readme = "README.md"
 license = { text = "MIT" }
 
 
 [project.urls]
 homepage = "https://github.com/Agnes4m/nonebot_plugin_BR"
-
-[tool.pdm.build]
-includes = []
+repository = "https://github.com/Agnes4m/nonebot_plugin_BR"
 
 [build-system]
 requires = ["pdm-backend"]

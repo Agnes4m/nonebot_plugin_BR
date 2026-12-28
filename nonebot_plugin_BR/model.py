@@ -1,4 +1,4 @@
-from typing import List, TypedDict
+from typing import List, Optional, TypedDict
 
 
 class Items(TypedDict):
@@ -28,6 +28,14 @@ class Choices(TypedDict):
 class GameData(TypedDict):
     """总数据"""
 
+    first: str
+    invited: str
+    initial_hp: int
+    moves: List[str]
+    match_id: str
+    revision: int
+    hidden: bool
+    revealed: Optional[bool]
     is_start: bool
     player_id: str
     player_id2: str

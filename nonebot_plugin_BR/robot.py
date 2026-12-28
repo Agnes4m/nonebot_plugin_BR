@@ -5,30 +5,23 @@ from .model import GameData
 
 
 def ai_action(game_state: GameData):
-    """
-    根据当前游戏状态,决定 AI 的行动。
-
-    Returns:
-        一个字符串,表示 AI 的行动,格式为 "行动类型 参数",
-        例如 "使用 刀" 或 "开枪 1"。
-    """
-
-    # 随机选择行动类型
-    action_type = random.choice(["使用", "开枪"])
-
-    if action_type == "使用":
-        # 随机选择可用的道具
-        available_items = [
-            item
-            for item in game_state["eneny_items"]
-            if game_state["eneny_items"][item] > 0
-        ]
-        if available_items:
-            item = random.choice(available_items)
-            return Action("使用", item)
-        # 没有可用道具,随机选择开枪目标
-        target = random.choice([1, 2])
-        return Action("开枪", str(target))
-    # 随机选择开枪目标
-    target = random.choice([1, 2])
-    return Action("开枪", str(target))
+    """只使用双方可见的信息。退弹后的未知弹序不参与判断。"""
+    effects = game_state["one_choice"]
+    known = game_state.get("revealed")
+    if known is not None:
+        return Action("开枪", "1" if known else "2")
+    if game_state["eneny_items"]["glass"] and (
+        game_state["hidden"] or 0 < sum(game_state["weapon_if"]) < game_state["weapon_all"]
+    ):
+        return Action("使用", "glass")
+    available = [
+        key for key, count in game_state["eneny_items"].items()
+        if count and key in ("handcuffs", "knife", "drink", "cigarettes")
+        and not (key == "knife" and effects["damage"] == 2)
+        and not (key == "handcuffs" and effects["skip"])
+    ]
+    if available and random.choice([True, False]):
+        return Action("使用", random.choice(available))
+    if not game_state["hidden"] and not any(game_state["weapon_if"]):
+        return Action("开枪", "2")
+    return Action("开枪", "1")

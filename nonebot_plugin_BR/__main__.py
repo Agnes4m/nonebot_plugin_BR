@@ -1,582 +1,367 @@
-from pathlib import Path
-from typing import TYPE_CHECKING, cast
-
 from nonebot import on_command
-from nonebot.adapters import Event, Message
-from nonebot.log import logger
+from nonebot.adapters import Bot, Event, Message
 from nonebot.matcher import Matcher
 from nonebot.params import CommandArg
 from nonebot.permission import SUPERUSER
+from nonebot.typing import T_State
 from nonebot_plugin_session import EventSession, SessionIdType
 from nonebot_plugin_uninfo import Session, UniSession
 from nonebot_plugin_waiter import prompt
 
+from .action import Action
+from .history import History
+from .delivery import publish
 from .config import config
-from .game import Game, LocalData
-from .model import GameData, StateDecide
+from .timers import arm
+from .game import Game
 from .robot import ai_action
-from .utils import Format
-from .weapon import Weapon
+from .storage import CorruptSave, LocalData
+from .weapon import ITEMS
 
-if TYPE_CHECKING:
-    from .model import PlayerSession
-
-game_players = cast("list[PlayerSession]", [])
-
-br_help = on_command(
-    "br help",
-    aliases={"BR HELP", "Br Help", "br帮助"},
-    priority=2,
-    block=True,
-)
+br_help = on_command("br help", aliases={"BR HELP", "Br Help", "br帮助"}, priority=2, block=True)
+br_start = on_command("br开始", priority=2, block=True)
+enter = on_command("br加入", aliases={"br进入", "br准备"}, priority=2, block=True)
+again = on_command("br再战", priority=2, block=True)
+resume = on_command("br继续", priority=2, block=True)
+robot_game = on_command("br人机对战", aliases={"br人机", "brai"}, priority=2, block=True)
 
 
 @br_help.handle()
-async def _(matcher: Matcher):
+async def help_game(matcher: Matcher):
     await matcher.finish(
-        """游戏指令
-- br开始/br加入/br准备 —— 开始游戏
-- br继续 ——继续未结束的游戏（如果有）
-- br设置血量 —— 设置血量
-- 开枪 —— 开枪(开始游戏后,第一次“开枪”决定先手而不是开枪)
-- 使用道具 xxx —— 使用道具
-- 结束游戏 —— 结束游戏
-- br人机对战 —— 开始人机对战""",  # noqa: RUF001
+        "br开始 / br加入 · 创建或加入双人局\nbr人机 · 单人对战\n"
+        "br设置血量 3 · 双人局确定先手前设置 1～8 点血量\n"
+        "开枪 · 双人局首次只确定先手，之后可选目标\n"
+        "开枪 1 · 对方    开枪 2 · 自己\n"
+        "使用 刀 / 手铐 / 香烟 / 放大镜 / 饮料\n"
+        "br当前状态 · 查询    br继续 · 续局    br道具 · 效果说明\n"
+        "br取消 · 取消候场    br认输 · 计负    结束游戏 · 中止不计分\n"
+        "br战绩 · 本群榜单    br复盘 · 上局记录    br再战 / br拒绝 · 再战邀请"
     )
 
 
-br_start = on_command(
-    "br开始",
-    aliases={"br加入", "br进入", "br准备", "br继续"},
-    priority=2,
-    block=True,
-)
-
-
-@br_start.handle()
-async def _(
-    ev: Event,
-    matcher: Matcher,
-    session: EventSession,
-    session_id: Session = UniSession(),
-    # args: Message = CommandArg(),
-):
-    # 判断是否有在玩的游戏
-    session_uid = session.get_id(SessionIdType.GROUP)
-    player_id = ev.get_user_id()
-
-    data_path = Path(config.br_path) / "player" / f"{session_uid}.json"
-
-    if data_path.is_file():
-        # 检查玩家数量
-        game_data = await LocalData.read_data(session_uid)
-        if game_data["player_id2"]:
-            # 当前会话满人
-            if player_id in [game_data["player_id"], game_data["player_id2"]]:
-                await matcher.send("检测到在进行的游戏,游戏继续!")
-                game_state = await Game.state(game_data, session_uid)
-                await matcher.send(game_state["msg"])
-                if game_data["round_self"] and player_id == game_data["player_id2"]:
-                    await matcher.finish(
-                        f"现在是{game_data['player_name']}的回合\n请行动",
-                    )
-                if (
-                    not game_data["round_self"] and player_id == game_data["player_id"]
-                ) and game_data["is_robot_game"]:
-                    await matcher.send("现在是Gemini AI的回合")
-                    state_data = await Game.state(game_data, session_uid)
-                    await ai_do(
-                        game_data,
-                        state_data,
-                        matcher,
-                        session_uid,
-                        session,
-                    )
-                    return
-                game_players.append(
-                    cast(
-                        "PlayerSession",
-                        {
-                            "player_id": player_id,
-                            "player_name": session_id.user.nick or session_id.user.name,
-                            "session_uid": session_uid,
-                        },
-                    ),
-                )
-            else:
-                await matcher.finish("本群游戏玩家已满了呢.")
-        else:
-            if player_id != game_data["player_id"]:
-                # 只有一个人
-                await matcher.send(
-                    f"""玩家 {session_id.user.nick or session_id.user.name} 加入游戏,游戏开始.
-第一枪前发送“br设置血量”可修改双方的血量
-请先手发送“开枪”来执行游戏操作""",
-                )
-                game_data["player_id2"] = player_id
-                game_data["player_name2"] = (
-                    session_id.user.nick or session_id.user.name or ""
-                )
-                await LocalData.save_data(session_uid, game_data)
-                game_players.append(
-                    cast(
-                        "PlayerSession",
-                        {
-                            "player_id": player_id,
-                            "player_name": session_id.user.nick or session_id.user.name,
-                            "session_uid": session_uid,
-                        },
-                    ),
-                )
-            else:
-                await matcher.send(
-                    f"""玩家 {session_id.user.nick or session_id.user.name}已经加入游戏,请勿重复加入.""",
-                )
-
-    else:
-        # 创建新的游戏
-        (Path(config.br_path) / "player").mkdir(parents=True, exist_ok=True)
-        game_data = await LocalData.new_data(
-            player_id,
-            session_id,
-            False,  # noqa: FBT003
-        )
-        await LocalData.save_data(session_uid, game_data)
-        await matcher.send(
-            f"玩家 {session_id.user.name} 发起了恶魔轮盘游戏!\n请等待另外一个用户加入游戏",
-        )
-        game_players.append(
-            cast(
-                "PlayerSession",
-                {
-                    "player_id": player_id,
-                    "player_name": session_id.user.nick or session_id.user.name,
-                    "session_uid": session_uid,
-                },
-            ),
-        )
-    game_data = cast("GameData", game_data)
-
-
-async def game_rule(event: Event, session: EventSession):  # noqa: RUF029
-    logger.debug(game_players)
-
-    for one in game_players:
-        if (
-            event.get_user_id() == one["player_id"]
-            and session.get_id(SessionIdType.GROUP) == one["session_uid"]
-        ):
-            return True
-    return False
+async def game_rule(event: Event, session: EventSession, state: T_State = None):
+    key = session.get_id(SessionIdType.GROUP)
+    # 指令规则不移动坏档。仅在实际操作房间时才执行恢复。
+    if not LocalData.path(key).is_file():
+        return False
+    try:
+        data = await LocalData.read_data(key, quarantine=False)
+    except FileNotFoundError:
+        return False
+    except CorruptSave:
+        return True
+    if state is not None:
+        state["br_version"] = Game.version(data)
+    return event.get_user_id() in (data["player_id"], data["player_id2"])
 
 
 game_shut = on_command("开枪", rule=game_rule)
-
-
-@game_shut.handle()
-async def _(
-    event: Event,
-    matcher: Matcher,
-    session: EventSession,
-    args: Message = CommandArg(),
-):
-    logger.info("[br]正在执行开枪指令")
-    player_id = event.get_user_id()
-    session_uid = session.get_id(SessionIdType.GROUP)
-    game_data = await LocalData.read_data(session_uid)
-
-    if not game_data["player_id2"]:
-        await matcher.finish("你还没有对手呢,快艾特你的好朋友发送“br加入”进入游戏吧")
-
-    # 首次攻击判定
-    if not game_data["is_start"]:
-        logger.info("[br]开始游戏,先手为player1")
-        game_data, _, new_weapon1, new_weapon2 = await Weapon.new_item(game_data)
-
-        out_msg = f"""
-道具新增:
-{game_data["player_name"]}: {await Format.creat_item(new_weapon1)}
-{game_data["player_name2"]}: {await Format.creat_item(new_weapon2)}
-"""
-        if player_id == game_data["player_id2"]:
-            out_msg += f"\n{game_data['player_name2']}发动偷袭,开始游戏"
-        else:
-            out_msg += f"{game_data['player_name']}发动偷袭,开始游戏"
-        if player_id == game_data["player_id2"]:
-            game_data["player_id"], game_data["player_id2"] = (
-                game_data["player_id2"],
-                game_data["player_id"],
-            )
-            game_data["player_name"], game_data["player_name2"] = (
-                game_data["player_name2"],
-                game_data["player_name"],
-            )
-
-        game_data["is_start"] = True
-        state_data = await Game.state(
-            game_data,
-            session_uid,
-        )  # 获取状态信息,返回一个字典
-        out_msg += "\n"
-        out_msg += state_data["msg"]  # 从字典中提取 "msg" 键对应的值,它是一个字符串
-        await matcher.finish(out_msg)
-
-    # 判断是否是自己回合
-    # logger.debug(game_data["round_self"])
-    # logger.info(player_id == game_data["player_id2"])
-    if game_data["round_self"] and player_id == game_data["player_id2"]:
-        await matcher.finish(f"现在是{game_data['player_name']}的回合\n请等待对手行动")
-    if not game_data["round_self"] and player_id == game_data["player_id"]:
-        await matcher.finish(f"现在是{game_data['player_name2']}的回合\n请等待对手行动")
-    if args.extract_plain_text() not in ["1", "2"]:
-        resp = await prompt("请输入攻击目标,1为对方,2为自己", timeout=120)
-
-        if resp is None:
-            await matcher.send("等待超时")
-            return
-        if resp.extract_plain_text() not in ["1", "2"]:
-            await matcher.send("无效输入")
-            return
-        obj = resp.extract_plain_text()
-    else:
-        obj = args.extract_plain_text()
-    obj = obj.strip()
-    logger.info(f"[br]正在执行开枪指令,对象为:{obj}")
-
-    # 判断枪有没有子弹
-    if_reload, out_msg = await Game.check_weapon(game_data, session_uid)
-    if if_reload:
-        await matcher.send(out_msg)
-    if obj == "2":
-        game_data, out_msg = await Game.start(game_data, True)  # noqa: FBT003
-    else:
-        game_data, out_msg = await Game.start(game_data, False)  # noqa: FBT003
-    await matcher.send(out_msg)
-    await LocalData.save_data(session_uid, game_data)
-
-    # 状态判定
-    state_data = await Game.state(game_data, session_uid)
-    out_msg = state_data["msg"]
-
-    if state_data["is_finish"]:
-        # 游戏结束
-        await LocalData.delete_data(session_uid)
-        await matcher.finish(out_msg)
-
-    await LocalData.save_data(session_uid, game_data)
-    await matcher.send(out_msg)
-    if game_data["is_robot_game"]:
-        logger.info("轮到ai操作")
-        await ai_do(game_data, state_data, matcher, session_uid, session)
-
-
-async def ai_do(
-    game_data: GameData,
-    state_data: StateDecide,
-    matcher: Matcher,
-    session_uid: str,
-    session: EventSession,
-):
-    action = ai_action(game_data)
-    if action:
-        if action.action_type == "开枪":
-            target = int(action.argument)
-            # 执行开枪逻辑
-            logger.info(f"AI 开枪,目标：{target}")  # noqa: RUF001
-            # 判断枪有没有子弹
-            if_reload, out_msg = await Game.check_weapon(game_data, session_uid)
-            if if_reload:
-                await matcher.send(out_msg)
-                await ai_do(game_data, state_data, matcher, session_uid, session)
-            if target == "2":
-                game_data, out_msg = await Game.start(game_data, True)  # noqa: FBT003
-            else:
-                game_data, out_msg = await Game.start(game_data, False)  # noqa: FBT003
-            await matcher.send(out_msg)
-            game_seta = await Game.state(game_data, session_uid)
-            await matcher.send(game_seta["msg"])
-            await LocalData.save_data(session_uid, game_data)
-            # 判断下一步是谁操作
-            if game_data["round_self"]:
-                # 轮到玩家操作
-                return
-            # 轮到ai操作
-            await ai_do(game_data, state_data, matcher, session_uid, session)
-        elif action.action_type == "使用":
-            item = action.argument
-            # 执行使用道具逻辑
-            logger.info(f"AI 使用道具:{item}")
-            t_items = None
-            t_items = "items" if game_data["round_self"] else "eneny_items"
-            txt = item
-            await matcher.send("现在是Gemini AI的回合")
-            if "knife" in txt:
-                game_data = await Weapon.use_knife(game_data)
-                game_data[t_items]["knife"] -= 1
-                await LocalData.save_data(
-                    session.get_id(SessionIdType.GROUP),
-                    game_data,
-                )
-                await matcher.send("刀已使用,你下一次攻击伤害为2(无论是否有子弹)")
-            if "handcuffs" in txt:
-                game_data = await Weapon.use_handcuffs(game_data)
-                game_data[t_items]["handcuffs"] -= 1
-                await LocalData.save_data(
-                    session.get_id(SessionIdType.GROUP),
-                    game_data,
-                )
-                await matcher.send("手铐已使用, 跳过对方一回合")
-                if not state_data["is_finish"]:
-                    await ai_do(game_data, state_data, matcher, session_uid, session)
-                else:
-                    return
-            elif "cigarettes" in txt:
-                game_data = await Weapon.use_cigarettes(game_data)
-                game_data[t_items]["cigarettes"] -= 1
-                await LocalData.save_data(
-                    session.get_id(SessionIdType.GROUP),
-                    game_data,
-                )
-                await matcher.send("香烟已使用, 血量加1")
-            elif "glass" in txt:
-                game_data, msg = await Weapon.use_glass(game_data)
-                game_data[t_items]["glass"] -= 1
-                await LocalData.save_data(
-                    session.get_id(SessionIdType.GROUP),
-                    game_data,
-                )
-                if msg:
-                    await matcher.send("放大镜已使用,是实弹")
-                if not msg:
-                    await matcher.send("放大镜已使用,是空弹")
-            elif "drink" in txt:
-                game_data = await Weapon.use_drink(game_data)
-                game_data[t_items]["drink"] -= 1
-                await LocalData.save_data(
-                    session.get_id(SessionIdType.GROUP),
-                    game_data,
-                )
-                game_state = await Game.state(game_data, session_uid)
-                await matcher.send("饮料已使用,退弹一发\n" + game_state["msg"])
-            await ai_do(game_data, state_data, matcher, session_uid, session)
-    else:
-        logger.error("无法解析 AI 操作")
-
-
 swich_life = on_command("br设置血量", rule=game_rule)
-
-
-@swich_life.handle()
-async def _(
-    ev: Event,
-    matcher: Matcher,
-    session: EventSession,
-    args: Message = CommandArg(),
-):
-    logger.info("[br]正在设置血量指令")
-    player_id = ev.get_user_id()
-    session_uid = session.get_id(SessionIdType.GROUP)
-    game_data = await LocalData.read_data(session_uid)
-    if player_id != game_data["player_id"] and player_id != game_data["player_id2"]:
-        await matcher.finish("你不是游戏中的玩家")
-    if game_data["is_start"]:
-        await matcher.finish("游戏已开始,请勿修改血量")
-    lives = args.extract_plain_text()
-    if not lives.isdigit():
-        await matcher.finish("血量必须为数字")
-    lives = int(lives)
-    if lives < 0 or lives > 8:
-        await matcher.finish("血量范围为1-8")
-    await LocalData.switch_life(game_data, session_uid, lives)
-    logger.info(f"[br]血量已设置为{lives}")
-    await matcher.finish(f"血量已设置为{lives}")
-
-
-use_itme = on_command("使用", rule=game_rule)
-
-
-@use_itme.handle()
-async def _(
-    event: Event,
-    matcher: Matcher,
-    session: EventSession,
-    args: Message = CommandArg(),
-):
-    logger.info("[br]正在使用道具指令")
-    player_id = event.get_user_id()
-    txt = args.extract_plain_text().strip()
-    game_data = await LocalData.read_data(session.get_id(SessionIdType.GROUP))
-    session_uid = session.get_id(SessionIdType.GROUP)
-    # # 判断是否是自己回合
-    if game_data["round_self"] and player_id == game_data["player_id2"]:
-        await matcher.finish(f"现在是{game_data['player_name']}的回合\n请等待对手行动")
-    if not game_data["round_self"] and player_id == game_data["player_id"]:
-        await matcher.finish(f"现在是{game_data['player_name2']}的回合\n请等待对手行动")
-    t_items = None
-    t_items = "items" if game_data["round_self"] else "eneny_items"
-    if "刀" in txt:
-        if game_data[t_items]["knife"] <= 0:
-            await matcher.finish("你没有刀")
-        game_data = await Weapon.use_knife(game_data)
-        game_data[t_items]["knife"] -= 1
-        await LocalData.save_data(session.get_id(SessionIdType.GROUP), game_data)
-        await matcher.finish("刀已使用,你下一次攻击伤害为2(无论是否有子弹)")
-    if "手铐" in txt:
-        if game_data[t_items]["handcuffs"] <= 0:
-            await matcher.finish("你没有手铐")
-        game_data = await Weapon.use_handcuffs(game_data)
-        game_data[t_items]["handcuffs"] -= 1
-        await LocalData.save_data(session.get_id(SessionIdType.GROUP), game_data)
-        await matcher.finish("手铐已使用, 跳过对方一回合")
-    if "香烟" in txt:
-        if game_data[t_items]["cigarettes"] <= 0:
-            await matcher.finish("你没有香烟")
-        game_data = await Weapon.use_cigarettes(game_data)
-        game_data[t_items]["cigarettes"] -= 1
-        await LocalData.save_data(session.get_id(SessionIdType.GROUP), game_data)
-        await matcher.finish("香烟已使用, 血量加1")
-    if "放大镜" in txt:
-        if game_data[t_items]["glass"] <= 0:
-            await matcher.finish("你没有放大镜")
-        game_data, msg = await Weapon.use_glass(game_data)
-        game_data[t_items]["glass"] -= 1
-        await LocalData.save_data(session.get_id(SessionIdType.GROUP), game_data)
-        if msg:
-            await matcher.finish("放大镜已使用,是实弹")
-        if not msg:
-            await matcher.finish("放大镜已使用,是空弹")
-    if "饮料" in txt:
-        if game_data[t_items]["drink"] <= 0:
-            await matcher.finish("你没有饮料")
-        game_data = await Weapon.use_drink(game_data)
-        game_data[t_items]["drink"] -= 1
-        await LocalData.save_data(session.get_id(SessionIdType.GROUP), game_data)
-        game_state = await Game.state(game_data, session_uid)
-        await matcher.finish("饮料已使用,退弹一发\n" + game_state["msg"])
-    await matcher.finish("无效道具")
-
-
+use_itme = on_command("使用", aliases={"使用道具"}, rule=game_rule)
 search_game = on_command("br当前状态", rule=game_rule)
-
-
-@search_game.handle()
-async def _(
-    ev: Event,
-    matcher: Matcher,
-    session: EventSession,
-):
-    logger.info("[br]正在查询游戏状态指令")
-    player_id = ev.get_user_id()
-    session_uid = session.get_id(SessionIdType.GROUP)
-    game_data = await LocalData.read_data(session_uid)
-    if player_id != game_data["player_id"] and player_id != game_data["player_id2"]:
-        await matcher.finish("你不是游戏中的玩家")
-    out_msg = await Game.state(game_data, session_uid)
-    await matcher.finish(out_msg["msg"])
-
-
 game_end = on_command("结束游戏")
 
 
-@game_end.handle()
-async def _(
-    ev: Event,
-    matcher: Matcher,
-    session: EventSession,
-):
-    logger.info("[br]正在结束游戏指令")
-    player_id = ev.get_user_id()
-    session_uid = session.get_id(SessionIdType.GROUP)
-    game_data = await LocalData.read_data(session_uid)
-    if player_id != game_data["player_id"] and player_id != game_data["player_id2"]:
-        await matcher.finish("您不不是游戏玩家或无权限结束游戏")
-    # 结束游戏并清理玩家
-    game_players[:] = [one for one in game_players if one["session_uid"] != session_uid]
-    await LocalData.delete_data(session_uid)
-    await matcher.finish("恶魔轮盘已游戏结束")
+def deadline():
+    return f"（{config.br_wait_seconds} 秒内有效）" if config.br_wait_seconds else ""
 
 
-game_end_super = on_command("结束游戏", permission=SUPERUSER)
+async def rematch(key, player, profile):
+    last = History.load(key)["last"]
+    if not last or player not in last["ids"]:
+        raise ValueError("只有上一局的玩家可以发起再战")
+    data = await LocalData.new_data(player, profile, last["ai"])
+    data["lives"] = data["enemy_lives"] = data["initial_hp"] = last["hp"]
+    if last["ai"]:
+        data.update(player_id2="gemini_ai", player_name2="电脑对手")
+        return data, await Game.begin(data, key, player)
+    other = 1 - last["ids"].index(player)
+    data["invited"] = last["ids"][other]
+    data["first"] = last["ids"][1 - last["ids"].index(last["first"])]
+    await LocalData.save_data(key, data)
+    return data, f"已邀请 {last['names'][other]} 再战，双方交换先手。请对方发送 br再战 或 br拒绝。{deadline()}"
 
 
-@game_end_super.handle()
-async def _(
-    matcher: Matcher,
-    session: EventSession,
-):
-    logger.info("[br]正在结束游戏指令")
-    # player_id = ev.get_user_id()
-    session_uid = session.get_id(SessionIdType.GROUP)
-    # game_data = await LocalData.read_data(session_uid)
-    # 结束游戏并清理玩家
-    game_players[:] = [one for one in game_players if one["session_uid"] != session_uid]
-    await LocalData.delete_data(session_uid)
-    await matcher.finish("恶魔轮盘已游戏结束")
+async def room(key, player, profile, mode):
+    async with LocalData.lock(key):
+        data = await LocalData.current(key)
+        if data is None:
+            if mode == "again":
+                return await rematch(key, player, profile)
+            if mode == "enter":
+                raise ValueError("当前没有等待加入的房间，发送 br开始 建房")
+            if mode == "resume":
+                raise ValueError("没有可继续的对局")
+            data = await LocalData.new_data(player, profile, mode == "robot")
+            if mode == "robot":
+                data.update(player_id2="gemini_ai", player_name2="电脑对手")
+                return data, await Game.begin(data, key, player)
+            await LocalData.save_data(key, data)
+            return data, f"{data['player_name']} 已创建对局，请另一位玩家发送“br加入”{deadline()}，可用 br取消 取消候场"
+        if mode == "robot":
+            raise ValueError("已有对局，请发送“br继续”或先结束游戏")
+        if data["invited"]:
+            if mode == "again" and player == data["invited"]:
+                data.update(player_id2=player, player_name2=profile.user.nick or profile.user.name or player, invited="")
+                return data, await Game.begin(data, key, data["first"])
+            if player == data["player_id"] or player == data["invited"]:
+                raise ValueError("等待原对手发送 br再战 或 br拒绝，发起人可用 br取消")
+            raise ValueError("当前为原对手保留的再战房间")
+        if mode == "again":
+            raise ValueError("当前已有对局，结束后才可再战")
+        if player in (data["player_id"], data["player_id2"]):
+            status = await Game.state(data, key, read=True)
+            return data, status["msg"]
+        if mode in ("resume", "create"):
+            raise ValueError("已有房间。请用 br加入 参与对局")
+        if data["player_id2"]:
+            raise ValueError("本群对局已满")
+        data["player_id2"] = player
+        data["player_name2"] = profile.user.nick or profile.user.name or player
+        data["revision"] += 1
+        await LocalData.save_data(key, data)
+        return data, f"双人局已就绪，可用“br设置血量 3”。首次发送“开枪”仅决定先手。{deadline()}"
 
 
-robot_game = on_command(
-    "br人机对战",
-    aliases={"br人机", "brai"},
-    priority=2,
-    block=True,
-)
+async def ai_do(game_data, state_data, matcher, session_uid, session):
+    while game_data["is_robot_game"] and game_data["is_start"] and not game_data["round_self"]:
+        try:
+            frame = {}
+            updated, text, finished = await Game.play(
+                session_uid, Game.actor(game_data), Game.version(game_data), ai_action(game_data), frame
+            )
+        except CorruptSave as exc:
+            await matcher.send(str(exc))
+            return
+        except ValueError:
+            return
+        game_data.update(updated)
+        if session is not None:
+            arm(session_uid, None if finished else updated, session)
+        if not finished and not updated["round_self"]:
+            await matcher.send(updated["moves"][-1])
+            continue
+        await publish(matcher, text, "result" if finished else "board", frame if finished else updated)
+        if finished:
+            return
 
 
-@robot_game.handle()
-async def _(
-    ev: Event,
-    matcher: Matcher,
-    session: EventSession,
-    session_id: Session = UniSession(),
-):
-    session_uid = session.get_id(SessionIdType.GROUP)
-    player_id = ev.get_user_id()
+def bind_room(command, mode):
+    @command.handle()
+    async def handle(event: Event, matcher: Matcher, session: EventSession, profile: Session = UniSession()):
+        key = session.get_id(SessionIdType.GROUP)
+        try:
+            data, text = await room(key, event.get_user_id(), profile, mode)
+        except ValueError as exc:
+            await matcher.finish(str(exc))
+            return
+        arm(key, data, event)
+        await publish(matcher, text, "board" if data["is_start"] else None, data)
+        await ai_do(data, None, matcher, key, event)
 
-    # 创建新的游戏数据
-    (Path(config.br_path) / "player").mkdir(parents=True, exist_ok=True)
-    game_data = await LocalData.new_data(player_id, session_id, True)  # noqa: FBT003
 
-    # 设置 AI 玩家信息
-    game_data["player_id2"] = "gemini_ai"  # 使用特殊 ID 标识 AI 玩家
-    game_data["player_name2"] = "Gemini AI"
+bind_room(br_start, "create")
+bind_room(enter, "enter")
+bind_room(again, "again")
+bind_room(robot_game, "robot")
+bind_room(resume, "resume")
 
-    await LocalData.save_data(session_uid, game_data)
-    game_players.append(
-        cast(
-            "PlayerSession",
-            {
-                "player_id": player_id,
-                "player_name": session_id.user.nick or session_id.user.name,
-                "session_uid": session_uid,
-            },
-        ),
+
+async def target_reply(event: Event):
+    return event.get_message().extract_plain_text().strip() in ("1", "2")
+
+
+_pending = set()
+
+
+async def choose_target(key, version, player):
+    marker = (key, version, player)
+    if marker in _pending:
+        raise ValueError("正在等待选择目标，请回复 1 或 2")
+    async def still_current(event: Event):
+        if not await target_reply(event) or event.get_user_id() != player:
+            return False
+        try:
+            current = await LocalData.read_data(key, quarantine=False)
+        except (FileNotFoundError, CorruptSave):
+            return False
+        return Game.version(current) == version and Game.actor(current) == player
+
+    _pending.add(marker)
+    try:
+        response = await prompt("请输入目标：1 对方，2 自己", timeout=120, rule=still_current)
+    finally:
+        _pending.discard(marker)
+    if response is None:
+        raise ValueError("选择超时，本次未开枪")
+    return response.extract_plain_text().strip()
+
+
+def bind_action(command, kind):
+    @command.handle()
+    async def handle(event: Event, matcher: Matcher, session: EventSession, state: T_State, args: Message = CommandArg()):
+        key = session.get_id(SessionIdType.GROUP)
+        player = event.get_user_id()
+        arg = args.extract_plain_text().strip()
+        try:
+            async with LocalData.lock(key):
+                data = await LocalData.current(key)
+                if not data:
+                    raise ValueError("房间已结束或超时，请重新建房")
+                version = state.get("br_version", Game.version(data))
+                Game.check(data, player, version)
+            if kind == "开枪" and data["is_start"] and not arg:
+                arg = await choose_target(key, version, player)
+            if kind == "使用":
+                arg = ITEMS.get(arg.removeprefix("道具").strip(), "")
+                if not arg:
+                    raise ValueError("无效道具，可选刀、手铐、香烟、放大镜、饮料")
+            frame = {}
+            updated, text, finished = await Game.play(key, player, version, Action(kind, arg), frame)
+        except ValueError as exc:
+            await matcher.finish(str(exc))
+            return
+        arm(key, None if finished else updated, event)
+        if not finished and updated["is_robot_game"] and not updated["round_self"]:
+            await matcher.send(updated["moves"][-1] + "，轮到电脑")
+        else:
+            await publish(matcher, text, "result" if finished else "board", frame if finished else updated)
+        if not finished:
+            await ai_do(updated, None, matcher, key, event)
+
+
+bind_action(game_shut, "开枪")
+bind_action(use_itme, "使用")
+
+
+async def control(key, player, mode, arg="", admin=False, expected=None, frame=None):
+    async with LocalData.lock(key):
+        data = await LocalData.current(key)
+        if not data:
+            return None if mode == "end" else "当前没有可操作的房间，发送 br开始 或 br人机"
+        if expected is not None and expected != Game.version(data):
+            raise ValueError("对局已变化，请重新操作")
+        if mode == "decline":
+            if not data["invited"] or player != data["invited"]:
+                raise ValueError("你没有待处理的再战邀请")
+            await LocalData.delete_data(key)
+            return "已拒绝再战，房间已释放"
+        if player not in (data["player_id"], data["player_id2"]) and not (mode == "end" and admin):
+            raise ValueError("你没有权限操作此对局")
+        if mode == "cancel":
+            if data["is_start"]:
+                raise ValueError("已开局，可用 br认输 或 结束游戏")
+            await LocalData.delete_data(key)
+            return "已取消候场，不计战绩"
+        if mode == "resign":
+            if not data["is_start"]:
+                raise ValueError("还未开始，请用 br取消")
+            winner = data["player_id2"] if player == data["player_id"] else data["player_id"]
+            data["moves"].append(data["player_name" if player == data["player_id"] else "player_name2"] + " 认输")
+            result = History.record(key, data, winner, "认输", frame)
+            await LocalData.delete_data(key)
+            return result + "\nbr复盘 · br战绩 · br再战"
+        if mode == "end":
+            await LocalData.delete_data(key)
+            return "恶魔轮盘游戏已结束"
+        if mode == "hp":
+            if data["invited"]:
+                raise ValueError("再战沿用上局初始血量")
+            if data["is_start"]:
+                raise ValueError("游戏已开始，无法修改血量")
+            if not arg.isdecimal() or len(arg) > 3:
+                raise ValueError("请发送“br设置血量 3”，血量范围 1～8")
+            data["revision"] += 1
+            await LocalData.switch_life(data, key, int(arg))
+            return f"双方血量已设置为 {int(arg)}"
+        if frame is not None and data["is_start"]:
+            frame.update(data)
+        return (await Game.state(data, key, read=True))["msg"]
+
+
+def bind_control(command, mode):
+    @command.handle()
+    async def handle(bot: Bot, event: Event, matcher: Matcher, session: EventSession, state: T_State, args: Message = CommandArg()):
+        key = session.get_id(SessionIdType.GROUP)
+        admin = mode == "end" and await SUPERUSER(bot, event)
+        try:
+            frame = {}
+            text = await control(key, event.get_user_id(), mode, args.extract_plain_text().strip(), admin, state.get("br_version"), frame)
+        except ValueError as exc:
+            await matcher.finish(str(exc))
+            return
+        if text and mode in ("end", "cancel", "resign", "decline"):
+            arm(key, None, event)
+        if text and mode == "hp":
+            async with LocalData.lock(key):
+                arm(key, await LocalData.current(key), event)
+        if frame:
+            await publish(matcher, text, "result" if mode == "resign" else "board", frame)
+        elif text:
+            await matcher.finish(text)
+
+
+bind_control(game_end, "end")
+bind_control(swich_life, "hp")
+bind_control(search_game, "status")
+
+bind_control(on_command("br取消"), "cancel")
+bind_control(on_command("br拒绝"), "decline")
+bind_control(on_command("br认输", rule=game_rule), "resign")
+
+scores = on_command("br战绩", aliases={"br排行"})
+review = on_command("br复盘")
+reset = on_command("br重置战绩", permission=SUPERUSER)
+items_help = on_command("br道具", aliases={"br规则"})
+
+
+@items_help.handle()
+async def explain(matcher: Matcher):
+    await matcher.finish(
+        "双方轮流行动，血量先归零的一方落败。对自己遇空弹可继续行动。\n"
+        "使用道具不交出回合，每人最多持有 8 件。\n"
+        "刀 · 下一枪实弹伤害为 2，空弹也消耗效果\n"
+        "手铐 · 跳过对手下一次行动\n香烟 · 恢复 1 点血量\n"
+        "放大镜 · 公开当前一发\n饮料 · 退掉一发，剩余实弹数隐藏至重装"
     )
-    game_players.append(
-        cast(
-            "PlayerSession",
-            {
-                "player_id": game_data["player_id2"],
-                "player_name": game_data["player_name2"],
-                "session_uid": session_uid,
-            },
-        ),
-    )
-    await matcher.send(
-        f"玩家 {session_id.user.name} 发起了与 Gemini AI 的恶魔轮盘游戏!\n你作为先手开始游戏。",
-    )
 
-    # 触发第一回合开始
-    game_data["is_start"] = True
-    game_data, _, new_weapon1, new_weapon2 = await Weapon.new_item(game_data)
 
-    out_msg = f"""
-道具新增:
-{game_data["player_name"]}: {await Format.creat_item(new_weapon1)}
-{game_data["player_name2"]}: {await Format.creat_item(new_weapon2)}
-"""
-    state_data = await Game.state(game_data, session_uid)  # 获取状态信息,返回一个字典
-    out_msg += state_data["msg"]  # 从字典中提取 "msg" 键对应的值,它是一个字符串
-    await matcher.send(out_msg)
-    await LocalData.save_data(session_uid, game_data)
+@scores.handle()
+async def show_scores(event: Event, session: EventSession, matcher: Matcher):
+    key = session.get_id(SessionIdType.GROUP)
+    player = event.get_user_id()
+    try:
+        sections = History.standings(key, player)
+        text = History.scores(key, player, sections)
+    except ValueError as exc:
+        await matcher.finish(str(exc))
+        return
+    await publish(matcher, text, "ranking", sections, player)
 
-    await matcher.finish()
+
+@review.handle()
+async def show_review(session: EventSession, matcher: Matcher):
+    key = session.get_id(SessionIdType.GROUP)
+    try:
+        last = History.load(key)["last"]
+        text = History.review(key, last)
+    except ValueError as exc:
+        await matcher.finish(str(exc))
+        return
+    await publish(matcher, text, "result" if last else None, last, True)
+
+
+@reset.handle()
+async def clear_scores(session: EventSession, matcher: Matcher, args: Message = CommandArg()):
+    if args.extract_plain_text().strip() != "确认":
+        await matcher.finish("将清空本群双人、人机战绩和上局复盘。请发送 br重置战绩 确认")
+        return
+    key = session.get_id(SessionIdType.GROUP)
+    async with LocalData.lock(key):
+        if LocalData.path(key).exists():
+            text = "请先结束当前房间，再重置战绩"
+        else:
+            History.reset(key)
+            text = "已重置本群战绩和复盘"
+    await matcher.finish(text)
