@@ -37,7 +37,7 @@ def arm(key, data, event):
     if not data:
         return
     delay = config.br_idle_seconds if data["is_start"] else config.br_wait_seconds
-    if not delay:
+    if not delay and not (data["is_start"] and config.br_expire_seconds):
         return
     try:
         bot = current_bot.get()
@@ -50,7 +50,24 @@ def arm(key, data, event):
 
     async def run():
         try:
-            await remind(key, version, bot, event, delay)
+            if not data["is_start"]:
+                await remind(key, version, bot, event, delay)
+                return
+            modified = LocalData.path(key).stat().st_mtime
+            limit = config.br_expire_seconds
+            if delay and (not limit or delay < limit) and modified + delay >= time.time():
+                try:
+                    await remind(key, version, bot, event, max(0, modified + delay - time.time()))
+                except Exception as exc:
+                    logger.warning(f"BR 提醒失败：{type(exc).__name__}")
+            if limit:
+                await asyncio.sleep(max(0, modified + limit - time.time()))
+                async with LocalData.lock(key):
+                    saved = await LocalData.read_data(key, quarantine=False)
+                    if Game.version(saved) != version or not LocalData.expired(key, saved):
+                        return
+                    await LocalData.delete_data(key)
+                await bot.send(event, "对局长时间无人操作，房间已释放，不计胜负。")
         except FileNotFoundError:
             pass
         except Exception as exc:

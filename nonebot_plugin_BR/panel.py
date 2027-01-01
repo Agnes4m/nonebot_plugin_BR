@@ -134,7 +134,7 @@ class Sheet:
         for i,(label,key) in enumerate(ITEMS.items()):
             center = x+61+i*78
             n = bag[key]
-            self.box(center-34,374,68,108,"#101B2A",radius=12)
+            self.box(center-34,374,68,108,"#101B2A",color if n else EDGE,radius=12)
             self.icon(key,center,401,color if n else "#52637A")
             self.t(center,437,label,19,INK if n else MUTE,False,"mm")
             self.t(center,465,str(n),22,color if n else "#8191AB",True,"mm")
@@ -166,6 +166,11 @@ def board(data):
     if data["one_choice"]["skip"]:
         effects.append("手铐生效")
     s.t(569,637,"  ·  ".join(effects) or "无生效道具",25,GOLD if effects else MUTE,True,width=328)
+    if live is not None:
+        # Aggregate counts only. Never disclose the order of play.
+        for i in range(total):
+            x = 62 + i * min(42, 430 / max(1, total))
+            s.box(x,682, min(32, 340 / max(1, total)), 9, PINK if i < live else BLUE, radius=4)
     if live is None:
         s.t(62,690,"退弹后隐藏弹数，重装后恢复",19,MUTE)
     s.t(41,761,"最近行动",26,INK,True)
@@ -194,6 +199,8 @@ def result(last, review=False):
     s.t(43,412,"行动记录" if review else "最后行动",26,INK,True)
     for i,line in enumerate(lines):
         y = 474+i*61
+        if i == len(lines)-1:
+            s.box(36,y-27,888,54,"#282638",radius=8)
         s.t(49,y,f"{i+1:02}",21,GOLD,True)
         size = 25 if font(25,False,config.br_font).getlength(line) <= 804 else 21
         s.t(104,y,line,size,INK if i==len(lines)-1 else MUTE,width=804)

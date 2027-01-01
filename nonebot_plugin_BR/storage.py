@@ -170,8 +170,8 @@ class LocalData:
 
     @classmethod
     def expired(cls, key, data):
-        return (not data["is_start"] and config.br_wait_seconds > 0
-                and time.time() - cls.path(key).stat().st_mtime >= config.br_wait_seconds)
+        limit = config.br_expire_seconds if data["is_start"] else config.br_wait_seconds
+        return limit > 0 and time.time() - cls.path(key).stat().st_mtime >= limit
 
     @classmethod
     async def current(cls, key):

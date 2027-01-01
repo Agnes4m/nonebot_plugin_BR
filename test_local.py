@@ -380,6 +380,19 @@ class LocalTests(unittest.IsolatedAsyncioTestCase):
         History.reset(k)
         self.assertFalse(History.load(k)["ai"])
 
+    async def test_archive_expiry(self):
+        from nonebot_plugin_BR.history import History
+        from nonebot_plugin_BR.config import config
+        for i in range(12):
+            self.data["match_id"] = str(i)
+            History.record("archive", self.data, "1", "测试")
+        self.assertEqual(History.replay("archive", 10)["match_id"], "2")
+        with self.assertRaises(ValueError):
+            History.replay("archive", 11)
+        os.utime(self.store.path("test"), (1, 1))
+        with patch.object(config, "br_expire_seconds", 10):
+            self.assertIsNone(await self.store.current("test"))
+
     async def test_idle_reminder(self):
         from nonebot_plugin_BR.timers import remind
         from nonebot_plugin_BR.game import Game

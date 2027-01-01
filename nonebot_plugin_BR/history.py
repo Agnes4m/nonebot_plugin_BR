@@ -41,6 +41,8 @@ class History:
         summary = (f"{mode}局 · {reason} · {shots} 次开枪\n"
                    f"{names[0]} {max(0,d['lives'])}  vs  {max(0,d['enemy_lives'])} {names[1]}\n"
                    f"胜者：{names[ids.index(winner)]}")
+        if book["last"]:
+            book["previous"] = [book["last"], *book.get("previous", [])[:8]]
         book["last"] = dict(match_id=d["match_id"], ids=ids, names=names, ai=ai,
                             first=d["first"], hp=d["initial_hp"], summary=summary,
                             moves=d["moves"][-12:])
@@ -48,6 +50,14 @@ class History:
         if frame is not None:
             frame.update(book["last"])
         return summary
+
+    @classmethod
+    def replay(cls, key, index=1):
+        book = cls.load(key)
+        games = [book["last"], *book.get("previous", [])]
+        if not 1 <= index <= len(games):
+            raise ValueError("没有这场记录，br复盘 1 为最近一局，最多保留 10 局")
+        return games[index - 1]
 
     @classmethod
     def review(cls, key, last=None):

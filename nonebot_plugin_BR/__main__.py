@@ -36,7 +36,7 @@ async def help_game(matcher: Matcher):
         "使用 刀 / 手铐 / 香烟 / 放大镜 / 饮料\n"
         "br当前状态 · 查询    br继续 · 续局    br道具 · 效果说明\n"
         "br取消 · 取消候场    br认输 · 计负    结束游戏 · 中止不计分\n"
-        "br战绩 · 本群榜单    br复盘 · 上局记录    br再战 / br拒绝 · 再战邀请"
+        "br战绩 · 本群榜单    br复盘 1~10 · 历史对局    br再战 / br拒绝 · 再战邀请"
     )
 
 
@@ -341,10 +341,13 @@ async def show_scores(event: Event, session: EventSession, matcher: Matcher):
 
 
 @review.handle()
-async def show_review(session: EventSession, matcher: Matcher):
+async def show_review(session: EventSession, matcher: Matcher, args: Message = CommandArg()):
     key = session.get_id(SessionIdType.GROUP)
     try:
-        last = History.load(key)["last"]
+        raw = args.extract_plain_text().strip() or "1"
+        if not raw.isdecimal() or len(raw) > 2:
+            raise ValueError("用法：br复盘 [1~10]")
+        last = History.replay(key, int(raw))
         text = History.review(key, last)
     except ValueError as exc:
         await matcher.finish(str(exc))
